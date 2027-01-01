@@ -40,6 +40,7 @@ from ultralytics.nn.modules import (
     C2fPSA,
     C3Ghost,
     C3k2,
+    CPFR,
     C3x,
     CBFuse,
     CBLinear,
@@ -2100,6 +2101,10 @@ def parse_model(d, ch, verbose=True):
                         args.extend((True, 1.2))
                 if m is C2fCIB:
                     legacy = False
+            elif m is CPFR:
+                c1, c3 = ch[f[0]], ch[f[1]]
+                args = [c1, c3, *args]
+                c2 = c1
             elif m is AIFI:
                 args = [ch[f], *args]
             elif m in frozenset({HGStem, HGBlock}):

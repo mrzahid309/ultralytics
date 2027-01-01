@@ -40,6 +40,7 @@ __all__ = (
     "C2fPSA",
     "C3Ghost",
     "C3k2",
+    "CPFR",
     "C3x",
     "CBFuse",
     "CBLinear",
@@ -2108,3 +2109,87 @@ class RealNVP(nn.Module):
         z, log_det = self.backward_p(x)
         # Closed-form log N(z; 0, I) in 2-D; fp32 keeps z**2 from overflowing under AMP.
         return -0.5 * (z.float() ** 2).sum(-1) - math.log(2 * math.pi) + log_det
+
+class CPFR(nn.Module):
+    """
+    Cross-Scale Feature Refinement.
+    P3 guides refinement of high-resolution P2 features.
+    """
+
+    def __init__(self, c1: int, c3: int):
+        super().__init__()
+
+        self.p3_projection = nn.Sequential(
+            nn.Conv2d(c3, c1, 1, bias=False),
+            nn.BatchNorm2d(c1),
+            nn.SiLU()
+        )
+
+        self.cross_gate = nn.Sequential(
+            nn.Conv2d(c1 * 2, c1, 1, bias=False),
+            nn.BatchNorm2d(c1),
+            nn.SiLU(),
+            nn.Conv2d(c1, c1, 1),
+            nn.Sigmoid()
+        )
+
+        self.local_branch = nn.Sequential(
+            nn.Conv2d(c1, c1, 3, padding=1, groups=c1, bias=False),
+            nn.BatchNorm2d(c1),
+            nn.SiLU(),
+            nn.Conv2d(c1, c1, 1, bias=False),
+            nn.BatchNorm2d(c1),
+            nn.SiLU()
+        )
+
+        self.context_branch = nn.Sequential(
+            nn.Conv2d(c1, c1, 3, padding=2, dilation=2,
+                      groups=c1, bias=False),
+            nn.BatchNorm2d(c1),
+            nn.SiLU(),
+            nn.Conv2d(c1, c1, 1, bias=False),
+            nn.BatchNorm2d(c1),
+            nn.SiLU()
+        )
+
+        self.fusion_weights = nn.Sequential(
+            nn.Conv2d(c1 * 2, c1, 1),
+            nn.SiLU(),
+            nn.Conv2d(c1, 2, 1)
+        )
+
+        self.output_projection = nn.Sequential(
+            nn.Conv2d(c1, c1, 1, bias=False),
+            nn.BatchNorm2d(c1)
+        )
+
+        self.gamma = nn.Parameter(torch.tensor(0.1))
+
+    def forward(self, inputs):
+        p2, p3 = inputs
+
+        p3 = F.interpolate(
+            p3, size=p2.shape[-2:], mode="nearest"
+        )
+
+        p3 = self.p3_projection(p3)
+
+        gate = self.cross_gate(torch.cat([p2, p3], dim=1))
+        guided = p2 + gate * p3
+
+        local = self.local_branch(guided)
+        context = self.context_branch(guided)
+
+        weights = torch.softmax(
+            self.fusion_weights(torch.cat([local, context], dim=1)),
+            dim=1
+        )
+
+        refined = (
+            weights[:, 0:1] * local
+            + weights[:, 1:2] * context
+        )
+
+        refined = self.output_projection(refined)
+
+        return p2 + self.gamma * refined
